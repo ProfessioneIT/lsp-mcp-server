@@ -133,6 +133,26 @@ describe('LSPClientImpl lifecycle', () => {
     expect(rejections).toEqual([]);
   });
 
+  // vscode-jsonrpc before 9.0.3 also rejected a promise no caller can reach,
+  // which ended this process when a server exited right after starting.
+  it('fails only the request when a request cannot be written', async () => {
+    client = fixtureClient('loading', 5000, { FIXTURE_NO_LOAD: 'true' });
+    await client.initialize(os.tmpdir());
+    const rejections: unknown[] = [];
+    const record = (reason: unknown): void => {
+      rejections.push(reason);
+    };
+    process.on('unhandledRejection', record);
+    try {
+      (client as unknown as { process: ChildProcess }).process.stdin!.destroy();
+      await expect(client.references('file:///tmp/project/a.fixture', { line: 0, character: 0 }, true)).rejects.toThrow();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } finally {
+      process.off('unhandledRejection', record);
+    }
+    expect(rejections).toEqual([]);
+  });
+
   it('waits for diagnostics published after a change', async () => {
     client = fixtureClient('loading', 5000, { FIXTURE_NO_LOAD: 'true', FIXTURE_DIAG_DELAY_MS: '400' });
     await client.initialize(os.tmpdir());

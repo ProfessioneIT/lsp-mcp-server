@@ -33,6 +33,19 @@ import { getDirectory, isDirectory, normalizePath } from './uri.js';
  */
 
 /**
+ * Check if a directory listing contains any of the marker files.
+ *
+ * @param entries - Names of the files in a directory
+ * @param markers - Marker file patterns to look for, such as "package.json" or "*.sln"
+ * @returns true if the listing contains a marker
+ */
+export function includesMarker(entries: string[], markers: string[]): boolean {
+  return markers.some((marker) => marker.startsWith('*')
+    ? entries.some((entry) => entry.endsWith(marker.slice(1)))
+    : entries.includes(marker));
+}
+
+/**
  * Check if a directory contains any of the marker files.
  *
  * @param dirPath - Directory to check
@@ -41,23 +54,7 @@ import { getDirectory, isDirectory, normalizePath } from './uri.js';
  */
 async function hasMarker(dirPath: string, markers: string[]): Promise<boolean> {
   try {
-    const entries = await fs.promises.readdir(dirPath);
-
-    for (const marker of markers) {
-      // Handle glob patterns like "*.sln"
-      if (marker.startsWith('*')) {
-        const extension = marker.slice(1);
-        if (entries.some(entry => entry.endsWith(extension))) {
-          return true;
-        }
-      } else {
-        if (entries.includes(marker)) {
-          return true;
-        }
-      }
-    }
-
-    return false;
+    return includesMarker(await fs.promises.readdir(dirPath), markers);
   } catch {
     return false;
   }

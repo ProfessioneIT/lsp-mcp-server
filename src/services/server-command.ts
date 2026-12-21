@@ -27,6 +27,7 @@ import type { LSPServerConfig } from '../types.js';
 import { LSPError, LSPErrorCode } from '../types.js';
 import { DEFAULT_ROOT_MARKERS, ENV, INSTALL_COMMANDS } from '../constants.js';
 import { isWithinDirectory } from '../utils/uri.js';
+import { includesMarker } from '../utils/workspace.js';
 
 /** Search path for a server when the user's has no usable entry */
 const SYSTEM_SEARCH_PATH = process.platform === 'win32'
@@ -50,7 +51,7 @@ function getProjectDirs(workspaceRoot: string): string[] {
   for (const start of starts) {
     for (let dir = start; !(path.isAbsolute(home) && isWithinDirectory(home, dir)); dir = path.dirname(dir)) {
       dirs.push(path.join(dir, 'node_modules'));
-      if (dir === start || DEFAULT_ROOT_MARKERS.some((marker) => fs.existsSync(path.join(dir, marker)))) {
+      if (dir === start || isMarkedAsProject(dir)) {
         dirs.push(dir);
       }
       if (dir === path.dirname(dir)) {
@@ -59,6 +60,18 @@ function getProjectDirs(workspaceRoot: string): string[] {
     }
   }
   return dirs;
+}
+
+function isMarkedAsProject(dir: string): boolean {
+  // Look for plain names directly: a directory can be entered without being listable
+  if (DEFAULT_ROOT_MARKERS.some((marker) => fs.existsSync(path.join(dir, marker)))) {
+    return true;
+  }
+  try {
+    return includesMarker(fs.readdirSync(dir), DEFAULT_ROOT_MARKERS);
+  } catch {
+    return false;
+  }
 }
 
 /** Check whether a path, or what it links to, belongs to the project around a workspace. */

@@ -112,12 +112,25 @@ describe('useInstalledCommand', () => {
     expect(useInstalledCommand(server(), app).command).toBe(installed);
   });
 
-  it.each(['package.json', 'go.mod', '.hg'])('skips a project directory above the workspace marked by %s', (marker) => {
+  it.each(['package.json', 'go.mod', '.hg', 'App.sln', 'App.csproj'])('skips a project directory above the workspace marked by %s', (marker) => {
     vi.spyOn(process, 'cwd').mockReturnValue(app);
     fs.writeFileSync(path.join(repo, marker), '');
     executable(path.join(repo, 'tools'));
     usePath(path.join(repo, 'tools'), path.dirname(installed));
     expect(useInstalledCommand(server(), app).command).toBe(installed);
+  });
+
+  it('recognises a project directory that may be entered but not listed', () => {
+    vi.spyOn(process, 'cwd').mockReturnValue(app);
+    fs.writeFileSync(path.join(repo, 'package.json'), '');
+    executable(path.join(repo, 'tools'));
+    usePath(path.join(repo, 'tools'), path.dirname(installed));
+    fs.chmodSync(repo, 0o311);
+    try {
+      expect(useInstalledCommand(server(), app).command).toBe(installed);
+    } finally {
+      fs.chmodSync(repo, 0o755);
+    }
   });
 
   it('skips the repository around the directory the MCP client opened', () => {

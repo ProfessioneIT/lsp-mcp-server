@@ -39,7 +39,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
-    "vscode-languageserver-protocol": "^3.18.0",
+    "vscode-languageserver-protocol": "^3.18.4",
     "zod": "^3.25.0"
   },
   "devDependencies": {
