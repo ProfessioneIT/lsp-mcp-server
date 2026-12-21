@@ -25,32 +25,49 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { LSPServerConfig } from '../types.js';
 import { LSPError, LSPErrorCode } from '../types.js';
-import { ENV, INSTALL_COMMANDS } from '../constants.js';
+import { DEFAULT_ROOT_MARKERS, ENV, INSTALL_COMMANDS } from '../constants.js';
 import { isWithinDirectory } from '../utils/uri.js';
+
+/** Search path for a server when the user's has no usable entry */
+const SYSTEM_SEARCH_PATH = process.platform === 'win32'
+  ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
+  : ['/usr/bin', '/bin'].join(path.delimiter);
 
 /**
  * List the directories that hold the project around a workspace: the workspace
- * itself, the directory the MCP client opened, and the repository they are in.
+ * itself, the directory the MCP client opened, and every directory above them
+ * that looks like a project. The `node_modules` above them count even without
+ * a marker, because npm puts the commands in all of them on PATH.
  *
  * The home directory and its parents are left out even if they qualify (a
  * client opened there, or dotfiles kept in git): they also hold the commands
  * the user installed.
  */
 function getProjectDirs(workspaceRoot: string): string[] {
-  const dirs = [workspaceRoot, process.cwd()];
-  // The outermost repository, so that a nested one cannot hide the rest of the project
-  for (let dir = path.resolve(workspaceRoot); dir !== path.dirname(dir); dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, '.git'))) {
-      dirs.push(dir);
+  const home = os.homedir();
+  const starts = [path.resolve(workspaceRoot), process.cwd()];
+  const dirs: string[] = [];
+  for (const start of starts) {
+    for (let dir = start; !(path.isAbsolute(home) && isWithinDirectory(home, dir)); dir = path.dirname(dir)) {
+      dirs.push(path.join(dir, 'node_modules'));
+      if (dir === start || DEFAULT_ROOT_MARKERS.some((marker) => fs.existsSync(path.join(dir, marker)))) {
+        dirs.push(dir);
+      }
+      if (dir === path.dirname(dir)) {
+        break;
+      }
     }
   }
-  const home = os.homedir();
-  return dirs.filter((dir) => !(path.isAbsolute(home) && isWithinDirectory(home, dir)));
+  return dirs;
 }
 
 /** Check whether a path, or what it links to, belongs to the project around a workspace. */
 export function isInProject(target: string, workspaceRoot: string): boolean {
-  return getProjectDirs(workspaceRoot).some((dir) => {
+  return isInAny(target, getProjectDirs(workspaceRoot));
+}
+
+function isInAny(target: string, dirs: string[]): boolean {
+  return dirs.some((dir) => {
     const relative = path.relative(dir, target);
     const isBelow = relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
     return isBelow || isWithinDirectory(target, dir);
@@ -59,13 +76,15 @@ export function isInProject(target: string, workspaceRoot: string): boolean {
 
 /**
  * Get a server's search path without the entries that belong to the project.
- * Empty and relative entries do too: servers start in the workspace.
+ * Empty and relative entries do too: servers start in the workspace. For the
+ * same reason the result is never empty, which would mean that directory.
  */
 export function getInstalledSearchPath(config: LSPServerConfig, workspaceRoot: string): string {
+  const projectDirs = getProjectDirs(workspaceRoot);
   return (config.env?.PATH ?? process.env.PATH ?? '')
     .split(path.delimiter)
-    .filter((entry) => path.isAbsolute(entry) && !isInProject(entry, workspaceRoot))
-    .join(path.delimiter);
+    .filter((entry) => path.isAbsolute(entry) && !isInAny(entry, projectDirs))
+    .join(path.delimiter) || SYSTEM_SEARCH_PATH;
 }
 
 function isExecutable(file: string): boolean {

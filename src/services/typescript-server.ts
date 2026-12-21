@@ -159,10 +159,12 @@ function useInstalledTypeScript(config: LSPServerConfig, workspaceRoot: string, 
     return config;
   }
 
-  const tsserverOptions = config.initializationOptions?.tsserver as Record<string, unknown> | undefined;
+  const { path: configured, fallbackPath, ...tsserverOptions } =
+    (config.initializationOptions?.tsserver ?? {}) as Record<string, unknown>;
   const installed = findInstalledTypeScripts(config, workspaceRoot);
-  const tsserver = findConfiguredTsserver(tsserverOptions?.path) ??
-    installed.map(({ packageDir }) => path.join(packageDir, 'lib', 'tsserver.js')).find((file) => fs.existsSync(file));
+  const tsserver = findConfiguredTsserver(configured) ??
+    installed.map(({ packageDir }) => path.join(packageDir, 'lib', 'tsserver.js')).find((file) => fs.existsSync(file)) ??
+    findConfiguredTsserver(fallbackPath);
   if (tsserver) {
     return {
       ...config,
@@ -189,7 +191,10 @@ function useInstalledTypeScript(config: LSPServerConfig, workspaceRoot: string, 
       { server_id: config.id, install_command: installCommand }
     );
   }
-  return config;
+  // Neither configured path is usable; the language server would still try them in the workspace
+  return configured === undefined && fallbackPath === undefined
+    ? config
+    : { ...config, initializationOptions: { ...config.initializationOptions, tsserver: tsserverOptions } };
 }
 
 /**

@@ -1143,6 +1143,8 @@ MCP clients start lsp-mcp-server inside the project you open, and two things in 
 
 For the same reason, language servers for an untrusted project are only started from outside it. `PATH` entries that are relative or lie inside the project, such as `node_modules/.bin`, are skipped, also for the commands the language server starts itself. An absolute `command` in your own configuration is always used.
 
+**Do not start a language server through a launcher that looks in the current directory**, such as `npx`, `pnpm exec` or `python -m`. Language servers run in the workspace, so the launcher finds the project's own copy first, and lsp-mcp-server cannot prevent that. Set `command` to the installed server itself, for example `pylsp` instead of `python -m pylsp`.
+
 To trust projects, list their directories in `LSP_TRUSTED_WORKSPACES` in your MCP client configuration. Each entry must be an absolute path and covers everything below it:
 
 ```json
@@ -1160,7 +1162,7 @@ To trust projects, list their directories in `LSP_TRUSTED_WORKSPACES` in your MC
 
 List only directories whose code you would run yourself, and not one where you also clone other people's repositories. The setting is read from the environment only, so a project cannot grant itself trust. Symlinks are resolved before comparing.
 
-The TypeScript protection covers the built-in server and any server you configure whose command is `typescript-language-server`. If you start that server another way, for example through `node` or a wrapper script, set `initializationOptions.tsserver.path` to the absolute path of a TypeScript you installed.
+The TypeScript protection covers the built-in server and any server you configure whose command is `typescript-language-server`. If you start that server another way, for example through `node` or a wrapper script, set `initializationOptions.tsserver.path` to the absolute path of a TypeScript you installed, and update it if that TypeScript moves.
 
 **This does not make every language server safe on untrusted code.** Some run code from the project by design: rust-analyzer, for example, runs a crate's `build.rs`, and servers that load a Gradle, Maven or Mix build evaluate its build files. Before using those languages in a repository you do not trust, check what your language server runs.
 

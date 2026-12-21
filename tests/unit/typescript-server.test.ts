@@ -251,6 +251,26 @@ describe('TypeScript server selection', () => {
       }
     );
 
+    // Resolved against the workspace by typescript-language-server
+    it.each(['path', 'fallbackPath'])('drops a relative tsserver.%s when there is no installed TypeScript', (option) => {
+      installGlobally(prefix, { languageServer: true });
+      const tools = installTypeScript(path.join(root, 'tools'), '5.9.3');
+      const configured = path.relative(root, path.join(tools, 'lib', 'tsserver.js'));
+      const userConfig = { ...builtIn, initializationOptions: { locale: 'it', tsserver: { [option]: configured, trace: 'off' } } };
+      expect(resolveServerConfig(userConfig, root).initializationOptions).toEqual({ locale: 'it', tsserver: { trace: 'off' } });
+    });
+
+    it('uses a configured fallback path that names an installed package, after an installed TypeScript', () => {
+      installTypeScript(root, '5.9.3');
+      installGlobally(prefix, { languageServer: true });
+      const fallback = path.join(installTypeScript(path.join(base, 'chosen'), '5.4.2'), 'lib', 'tsserver.js');
+      const userConfig = { ...builtIn, initializationOptions: { tsserver: { fallbackPath: fallback } } };
+      expect(tsserverOf(resolveServerConfig(userConfig, root))).toBe(fallback);
+
+      installGlobally(prefix, { typescript: '6.0.3' });
+      expect(tsserverOf(resolveServerConfig(userConfig, root))).toBe(installedTsserver());
+    });
+
     it('changes only the search path of another server the user configured', () => {
       installTypeScript(root, '7.0.2');
       const userConfig = { ...builtIn, command: '/opt/custom/vtsls' };
