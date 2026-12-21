@@ -27,7 +27,7 @@ import { LSPError, LSPErrorCode } from '../types.js';
 import { DEFAULT_SERVERS, ENV, INSTALL_COMMANDS } from '../constants.js';
 import { logger } from '../utils/logger.js';
 import { isTrustedWorkspace } from '../utils/trusted-workspaces.js';
-import { isWithinDirectory } from '../utils/uri.js';
+import { findInstalledCommand, getInstalledSearchPath, isInProject, useInstalledCommand } from './server-command.js';
 
 /** First TypeScript major version that ships a native language server instead of tsserver */
 export const NATIVE_TYPESCRIPT_MIN_MAJOR = 7;
@@ -91,48 +91,45 @@ function findWorkspaceTypeScriptFolder(workspaceRoot: string): string | null {
 }
 
 /**
- * Find a command on PATH. Empty and relative entries are skipped: they name
- * the current directory, which belongs to the workspace.
- */
-function findOnPath(command: string, searchPath: string): string | null {
-  const extensions = process.platform === 'win32' ? ['.exe', '.cmd', ''] : [''];
-  for (const dir of searchPath.split(path.delimiter)) {
-    if (!path.isAbsolute(dir)) {
-      continue;
-    }
-    for (const extension of extensions) {
-      const candidate = path.join(dir, command + extension);
-      if (fs.existsSync(candidate)) {
-        return candidate;
-      }
-    }
-  }
-  return null;
-}
-
-/**
  * List the TypeScript packages the user installed: the one next to the
- * language server, then the one that provides `tsc`. Both commands are found
- * the way the server itself is, so they are trusted as much as it is. Packages
- * inside the workspace do not count: npx puts the project's own commands on PATH.
+ * language server, then the one that provides `tsc`.
  */
 function findInstalledTypeScripts(config: LSPServerConfig, workspaceRoot: string): TypeScriptPackage[] {
-  const searchPath = config.env?.PATH ?? process.env.PATH ?? '';
+  const searchPath = getInstalledSearchPath(config, workspaceRoot);
   const commands = [
-    path.isAbsolute(config.command) ? config.command : findOnPath(config.command, searchPath),
-    findOnPath('tsc', searchPath),
+    path.isAbsolute(config.command) ? config.command : findInstalledCommand(config.command, searchPath, workspaceRoot),
+    findInstalledCommand('tsc', searchPath, workspaceRoot),
   ];
   const packages: TypeScriptPackage[] = [];
   for (const command of commands) {
     if (command && fs.existsSync(command)) {
       // npm links commands to their package on Unix; other installs put a script near node_modules
       const typescript = findWorkspaceTypeScript(path.dirname(fs.realpathSync(command)));
-      if (typescript && !isWithinDirectory(typescript.packageDir, workspaceRoot)) {
+      if (typescript && !isInProject(typescript.packageDir, workspaceRoot)) {
         packages.push(typescript);
       }
     }
   }
   return packages;
+}
+
+/**
+ * Find the tsserver a configured path leads to: the file itself, or the one of
+ * the package around it. Returns null for a path that typescript-language-server
+ * would give up on, or resolve against the workspace.
+ */
+function findConfiguredTsserver(configured: unknown): string | null {
+  if (typeof configured !== 'string' || !path.isAbsolute(configured) || !fs.existsSync(configured)) {
+    return null;
+  }
+  const target = fs.realpathSync(configured);
+  for (let dir = target; dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, 'package.json'))) {
+      const tsserver = path.join(dir, 'lib', 'tsserver.js');
+      return fs.existsSync(tsserver) ? tsserver : null;
+    }
+  }
+  return null;
 }
 
 /**
@@ -154,25 +151,23 @@ function useNativeServer(config: LSPServerConfig, typescript: TypeScriptPackage,
  * Keep a server from running the TypeScript found in an untrusted workspace.
  *
  * typescript-language-server prefers the workspace's tsserver over any other,
- * so name the installed one explicitly. If there is none to name, refuse to
- * start rather than let it run the workspace's.
+ * so name the configured or installed one explicitly. If there is none to
+ * name, refuse to start rather than let it run the workspace's.
  */
 function useInstalledTypeScript(config: LSPServerConfig, workspaceRoot: string, isBuiltIn: boolean): LSPServerConfig {
-  const runsLanguageServer = path.parse(config.command).name === 'typescript-language-server';
-  const tsserverOptions = config.initializationOptions?.tsserver as Record<string, unknown> | undefined;
-  if (!runsLanguageServer || tsserverOptions?.path) {
+  if (path.parse(config.command).name !== 'typescript-language-server') {
     return config;
   }
 
+  const tsserverOptions = config.initializationOptions?.tsserver as Record<string, unknown> | undefined;
   const installed = findInstalledTypeScripts(config, workspaceRoot);
-  for (const { packageDir } of installed) {
-    const tsserver = path.join(packageDir, 'lib', 'tsserver.js');
-    if (fs.existsSync(tsserver)) {
-      return {
-        ...config,
-        initializationOptions: { ...config.initializationOptions, tsserver: { ...tsserverOptions, path: tsserver } },
-      };
-    }
+  const tsserver = findConfiguredTsserver(tsserverOptions?.path) ??
+    installed.map(({ packageDir }) => path.join(packageDir, 'lib', 'tsserver.js')).find((file) => fs.existsSync(file));
+  if (tsserver) {
+    return {
+      ...config,
+      initializationOptions: { ...config.initializationOptions, tsserver: { ...tsserverOptions, path: tsserver } },
+    };
   }
   if (isBuiltIn) {
     for (const typescript of installed) {
@@ -205,15 +200,15 @@ function useInstalledTypeScript(config: LSPServerConfig, workspaceRoot: string, 
  * built-in `typescript` server, a trusted workspace whose TypeScript is 7 or
  * newer therefore gets that server.
  *
- * A workspace's TypeScript is code its author chose, so in an untrusted
- * workspace only a TypeScript the user installed is run. This also covers a
- * typescript-language-server configured by the user; configurations supplied
- * by the user are otherwise never changed.
+ * What a workspace contains is code its author chose, so in an untrusted
+ * workspace only commands and a TypeScript the user installed are run. This
+ * also covers servers configured by the user, whose configuration is never
+ * changed in a trusted workspace.
  */
 export function resolveServerConfig(config: LSPServerConfig, workspaceRoot: string): LSPServerConfig {
   const isBuiltIn = config.id === 'typescript' && DEFAULT_SERVERS.includes(config);
   if (!isTrustedWorkspace(workspaceRoot)) {
-    return useInstalledTypeScript(config, workspaceRoot, isBuiltIn);
+    return useInstalledCommand(useInstalledTypeScript(config, workspaceRoot, isBuiltIn), workspaceRoot);
   }
 
   const typescript = isBuiltIn ? findWorkspaceTypeScript(workspaceRoot) : null;

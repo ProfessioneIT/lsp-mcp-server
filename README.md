@@ -1097,7 +1097,7 @@ Set `BASEDPYRIGHT_COMMAND`, `PYTHON_WITH_PYDANTIC`,
 BasedPyright scenario. Without those variables, the external-runtime test is
 reported as skipped.
 
-Each language server process is started with the detected workspace root as its working directory. Servers that look up project settings from their working directory, such as a `.venv`, `pyproject.toml` or `go.mod`, therefore see the project's files rather than the directory lsp-mcp-server was launched from. A relative `command` path is also resolved against the workspace root.
+Each language server process is started with the detected workspace root as its working directory. Servers that look up project settings from their working directory, such as a `.venv`, `pyproject.toml` or `go.mod`, therefore see the project's files rather than the directory lsp-mcp-server was launched from. A relative `command` path is also resolved against the workspace root, so it is only accepted in a [trusted workspace](#trusted-workspaces).
 
 ### Running a Server on a Specific JDK
 
@@ -1141,6 +1141,8 @@ Workspace roots are detected per file. The server's `rootPatterns` are tried in 
 
 MCP clients start lsp-mcp-server inside the project you open, and two things in a project can make it run code: a `.lsp-mcp.json` (or `lsp-mcp.json`), which names the commands to start, and the project's own `typescript` package. Both are ignored unless you trust the project.
 
+For the same reason, language servers for an untrusted project are only started from outside it. `PATH` entries that are relative or lie inside the project, such as `node_modules/.bin`, are skipped, also for the commands the language server starts itself. An absolute `command` in your own configuration is always used.
+
 To trust projects, list their directories in `LSP_TRUSTED_WORKSPACES` in your MCP client configuration. Each entry must be an absolute path and covers everything below it:
 
 ```json
@@ -1158,7 +1160,7 @@ To trust projects, list their directories in `LSP_TRUSTED_WORKSPACES` in your MC
 
 List only directories whose code you would run yourself, and not one where you also clone other people's repositories. The setting is read from the environment only, so a project cannot grant itself trust. Symlinks are resolved before comparing.
 
-The TypeScript protection covers the built-in server and any server you configure whose command is `typescript-language-server`. If you start that server another way, for example through `node` or a wrapper script, set `initializationOptions.tsserver.path` to a TypeScript you installed.
+The TypeScript protection covers the built-in server and any server you configure whose command is `typescript-language-server`. If you start that server another way, for example through `node` or a wrapper script, set `initializationOptions.tsserver.path` to the absolute path of a TypeScript you installed.
 
 **This does not make every language server safe on untrusted code.** Some run code from the project by design: rust-analyzer, for example, runs a crate's `build.rs`, and servers that load a Gradle, Maven or Mix build evaluate its build files. Before using those languages in a repository you do not trust, check what your language server runs.
 
