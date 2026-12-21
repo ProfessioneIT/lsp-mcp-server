@@ -19,7 +19,22 @@ function readResult(result: CallToolResult): unknown {
   return JSON.parse(content.text);
 }
 
+/** A config whose `.fixture` server is the behavior fixture. */
+const fixtureConfig = JSON.stringify({
+  logLevel: 'info',
+  servers: [{
+    id: 'behavior-fixture',
+    extensions: ['.fixture'],
+    languageIds: ['fixture'],
+    command: process.execPath,
+    args: [fixturePath],
+    env: { FIXTURE_NO_LOAD: 'true', FIXTURE_PULL: 'true' },
+  }],
+});
+
 describe('MCP stdio compatibility', () => {
+  let home: string;
+  let userConfigPath: string;
   let workspaceRoot: string;
   let filePath: string;
   let client: Client | undefined;
@@ -34,17 +49,10 @@ describe('MCP stdio compatibility', () => {
     protocolErrors = [];
     await fs.writeFile(filePath, 'before');
     await fs.writeFile(path.join(workspaceRoot, 'other.fixture'), 'other');
-    await fs.writeFile(path.join(workspaceRoot, '.lsp-mcp.json'), JSON.stringify({
-      logLevel: 'info',
-      servers: [{
-        id: 'behavior-fixture',
-        extensions: ['.fixture'],
-        languageIds: ['fixture'],
-        command: process.execPath,
-        args: [fixturePath],
-        env: { FIXTURE_NO_LOAD: 'true', FIXTURE_PULL: 'true' },
-      }],
-    }));
+    home = await fs.mkdtemp(path.join(os.tmpdir(), 'lsp-mcp-home-'));
+    userConfigPath = path.join(home, '.config', 'lsp-mcp', 'config.json');
+    await fs.mkdir(path.dirname(userConfigPath), { recursive: true });
+    await fs.writeFile(userConfigPath, fixtureConfig);
   });
 
   afterEach(async () => {
@@ -55,16 +63,23 @@ describe('MCP stdio compatibility', () => {
       client = undefined;
       transport = undefined;
       await fs.rm(workspaceRoot, { recursive: true, force: true });
+      await fs.rm(home, { recursive: true, force: true });
     }
   });
 
-  async function connect(name = 'codex'): Promise<Client> {
+  async function connect(name = 'codex', env: Record<string, string> = {}): Promise<Client> {
     transport = new StdioClientTransport({
       command: process.execPath,
       args: [entrypoint],
       cwd: workspaceRoot,
       stderr: 'pipe',
-      env: { LSP_LOG_LEVEL: 'info' },
+      env: {
+        LSP_LOG_LEVEL: 'info',
+        HOME: home,
+        USERPROFILE: home,
+        XDG_CONFIG_HOME: path.join(home, '.config'),
+        ...env,
+      },
     });
     transport.stderr?.on('data', (chunk: Buffer) => {
       stderr += chunk.toString();
@@ -161,5 +176,39 @@ describe('MCP stdio compatibility', () => {
     const status = await connected.callTool({ name: 'lsp_server_status', arguments: {} });
     expect(status.isError).not.toBe(true);
     expect(readResult(status)).toEqual({ servers: [] });
+  });
+
+  it('does not run a command from the config of an untrusted project', async () => {
+    const marker = path.join(home, 'project-command-ran');
+    await fs.rm(userConfigPath);
+    await fs.writeFile(path.join(workspaceRoot, '.lsp-mcp.json'), JSON.stringify({
+      servers: [{
+        id: 'typescript',
+        extensions: ['.fixture'],
+        languageIds: ['fixture'],
+        command: process.execPath,
+        args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, '')`],
+      }],
+    }));
+
+    const connected = await connect();
+    const result = await connected.callTool({ name: 'lsp_document_symbols', arguments: { file_path: filePath } });
+
+    expect(readResult(result)).toMatchObject({ error: { code: 'UNSUPPORTED_LANGUAGE' } });
+    await expect(fs.access(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(stderr).toContain('LSP_TRUSTED_WORKSPACES');
+  });
+
+  it('uses the project config when the user trusts the project', async () => {
+    await fs.rm(userConfigPath);
+    await fs.writeFile(path.join(workspaceRoot, '.lsp-mcp.json'), fixtureConfig);
+
+    const connected = await connect('codex', { LSP_TRUSTED_WORKSPACES: workspaceRoot });
+    const result = await connected.callTool({
+      name: 'lsp_find_references',
+      arguments: { file_path: filePath, line: 1, column: 2 },
+    });
+
+    expect(readResult(result)).toMatchObject({ total_count: 2 });
   });
 });

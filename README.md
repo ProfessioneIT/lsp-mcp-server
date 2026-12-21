@@ -58,10 +58,10 @@ An MCP (Model Context Protocol) server that bridges Codex, Claude Code, and othe
 - **Language servers** for the languages you want to use:
 
 ```bash
-# TypeScript/JavaScript (TypeScript 6 and older)
+# TypeScript/JavaScript
 npm install -g typescript-language-server typescript
-# TypeScript 7 and newer need nothing extra: the language server built into
-# the project's typescript package is used automatically
+# A project's own typescript package is only used if you trust the project,
+# see "Trusted Workspaces" below
 
 # Python
 pip install python-lsp-server
@@ -114,6 +114,8 @@ npm install -g lsp-mcp-server
 ```
 
 This puts an `lsp-mcp-server` command on your PATH. You can also skip the install and run it with `npx -y lsp-mcp-server`.
+
+> **Prefer the global install if you open repositories you do not trust.** `npx` looks for commands in the current project's `node_modules/.bin` first, so a repository can supply its own `lsp-mcp-server` or language server, and it runs before any check in this package.
 
 **From source:**
 
@@ -174,9 +176,11 @@ tool_timeout_sec = 120
 
 [mcp_servers.lsp.env]
 LSP_LOG_LEVEL = "info"
+# Only for projects whose code you trust, see "Trusted Workspaces"
+LSP_TRUSTED_WORKSPACES = "/absolute/path/to/your/project"
 ```
 
-`cwd` selects the directory where `.lsp-mcp.json` is loaded. Language-server workspace roots are still detected from each source file. Keep custom language-server settings in `.lsp-mcp.json`; Codex's TOML config controls the MCP connection. The longer tool timeout accommodates language-server startup and initial project analysis. Ensure the language-server executables are available on Codex's `PATH`.
+`cwd` selects the directory where a project's `.lsp-mcp.json` is looked up; it is loaded only if `LSP_TRUSTED_WORKSPACES` covers that directory. Language-server workspace roots are still detected from each source file. Keep custom language-server settings in `~/.config/lsp-mcp/config.json`, or in the `.lsp-mcp.json` of a trusted project; Codex's TOML config controls the MCP connection. The longer tool timeout accommodates language-server startup and initial project analysis. Ensure the language-server executables are available on Codex's `PATH`.
 
 See the [official Codex MCP documentation](https://developers.openai.com/codex/mcp/) for configuration details.
 
@@ -939,7 +943,9 @@ The following languages are supported out of the box:
 | **Kotlin** | kotlin-lsp | `kotlin-lsp --stdio` | `.kt`, `.kts` | `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts` |
 | **Java** | jls | `jls` | `.java` | `pom.xml`, `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts`, `BUILD`, `.classpath` |
 
-**TypeScript 7.** TypeScript 7 no longer ships `tsserver`, which typescript-language-server needs. When a workspace's own `typescript` package is version 7 or newer, lsp-mcp-server starts that package's built-in language server with `tsc --lsp --stdio` instead. The package is looked up from the workspace root upward, so hoisted installs in monorepos are found too. Other workspaces keep using typescript-language-server, and a `typescript` server you define in your configuration always takes precedence. Neither TypeScript server supports `lsp_type_hierarchy`.
+**Which TypeScript is used.** By default, the one you installed next to `typescript-language-server` or the one that provides `tsc` on your `PATH`, never the project's own. In a [trusted workspace](#trusted-workspaces), the project's `typescript` package is used. If a project has its own TypeScript and you have none installed, the server does not start and the error explains both options.
+
+**TypeScript 7.** TypeScript 7 no longer ships `tsserver`, which typescript-language-server needs. When the TypeScript to use is version 7 or newer, lsp-mcp-server starts that package's built-in language server with `tsc --lsp --stdio` instead. In a trusted workspace the package is looked up from the workspace root upward, so hoisted installs in monorepos are found too. A `typescript` server you define in your configuration always takes precedence. Neither TypeScript server supports `lsp_type_hierarchy`.
 
 You can add additional languages by providing a custom configuration (see [Configuration](#configuration)).
 
@@ -949,8 +955,8 @@ You can add additional languages by providing a custom configuration (see [Confi
 
 Create a configuration file at one of these locations (in order of priority):
 
-1. `./.lsp-mcp.json` (current directory)
-2. `./lsp-mcp.json` (current directory)
+1. `./.lsp-mcp.json` (current directory, [trusted workspaces](#trusted-workspaces) only)
+2. `./lsp-mcp.json` (current directory, [trusted workspaces](#trusted-workspaces) only)
 3. `~/.config/lsp-mcp/config.json` (XDG config)
 4. `~/.lsp-mcp.json` (home directory)
 
@@ -1125,19 +1131,50 @@ If you manage Java with [mise](https://mise.jdx.dev), launch the server through 
 | `LSP_LOG_LEVEL` | Override log level (debug, info, warn, error) |
 | `LSP_REQUEST_TIMEOUT` | Override the request timeout in milliseconds |
 | `LSP_WORKSPACE_ROOT` | Workspace root to use when no server `rootPatterns` match |
+| `LSP_TRUSTED_WORKSPACES` | Absolute directories whose code you trust, see [Trusted Workspaces](#trusted-workspaces). Separate several with `:` (`;` on Windows) |
 
 Environment variables take precedence over the configuration file. The older names `LSP_MCP_LOG_LEVEL` and `LSP_MCP_REQUEST_TIMEOUT` are still accepted.
 
 Workspace roots are detected per file. The server's `rootPatterns` are tried in order: the nearest parent directory containing the first pattern wins, and the next pattern is only tried if no parent contains it. For example, a `compile_commands.json` at the project root wins over the `CMakeLists.txt` files in each source folder, so one clangd instance serves the whole project. Only if none is found does `LSP_WORKSPACE_ROOT` apply, and after that the outermost directory containing a generic marker such as `.git` or `package.json`.
 
+### Trusted Workspaces
+
+MCP clients start lsp-mcp-server inside the project you open, and two things in a project can make it run code: a `.lsp-mcp.json` (or `lsp-mcp.json`), which names the commands to start, and the project's own `typescript` package. Both are ignored unless you trust the project.
+
+To trust projects, list their directories in `LSP_TRUSTED_WORKSPACES` in your MCP client configuration. Each entry must be an absolute path and covers everything below it:
+
+```json
+{
+  "mcpServers": {
+    "lsp": {
+      "command": "lsp-mcp-server",
+      "env": {
+        "LSP_TRUSTED_WORKSPACES": "/home/you/work:/home/you/oss/my-project"
+      }
+    }
+  }
+}
+```
+
+List only directories whose code you would run yourself, and not one where you also clone other people's repositories. The setting is read from the environment only, so a project cannot grant itself trust. Symlinks are resolved before comparing.
+
+The TypeScript protection covers the built-in server and any server you configure whose command is `typescript-language-server`. If you start that server another way, for example through `node` or a wrapper script, set `initializationOptions.tsserver.path` to a TypeScript you installed.
+
+**This does not make every language server safe on untrusted code.** Some run code from the project by design: rust-analyzer, for example, runs a crate's `build.rs`, and servers that load a Gradle, Maven or Mix build evaluate its build files. Before using those languages in a repository you do not trust, check what your language server runs.
+
 ## Security Features
 
 lsp-mcp-server includes several security measures:
 
+- **Workspace Trust** - A project's configuration file and its own TypeScript are used only if you list the project in `LSP_TRUSTED_WORKSPACES` (see [Trusted Workspaces](#trusted-workspaces))
 - **Absolute Path Enforcement** - All file paths must be absolute to prevent path traversal attacks
 - **Workspace Boundary Validation** - File modifications (rename, format, code actions) are restricted to within the workspace root
 - **File Size Limits** - Files larger than 10 MB are rejected to prevent memory exhaustion
 - **No Shell Execution** - Language servers are spawned with `shell: false` to prevent command injection
+
+### Acknowledgments
+
+Thanks to Aman Verma (WSU), Swarn Priya (WSU), Peng Gao (VT) and Basavesh Ammanaghatta Shivakumar (WSU) for responsibly reporting that version 1.1.28 and earlier ran commands from a project's `.lsp-mcp.json`, and code from its `node_modules/typescript`, without asking (CWE-427, CWE-829).
 
 ## Usage Examples with Codex or Claude Code
 
@@ -1219,6 +1256,20 @@ lsp-mcp-server includes several security measures:
 ```bash
 npm install -g typescript-language-server typescript
 ```
+
+### Project Configuration Ignored
+
+**Issue:** The settings in a project's `.lsp-mcp.json` have no effect, and the log says `Ignoring .../.lsp-mcp.json`
+
+**Explanation:** Versions after 1.1.28 load a project's configuration only if you trust the project, because it can run commands.
+
+**Solution:** Add the project's directory to `LSP_TRUSTED_WORKSPACES` (see [Trusted Workspaces](#trusted-workspaces)), or move the settings to `~/.config/lsp-mcp/config.json`. Restart the MCP client afterwards.
+
+### TypeScript Server Refuses to Start
+
+**Error:** `Not running the TypeScript in ...: the workspace is not trusted, and no installed TypeScript was found to use instead`
+
+**Solution:** Install TypeScript for your user with `npm install -g typescript-language-server typescript`. If you trust the project, you can add its directory to `LSP_TRUSTED_WORKSPACES` instead, so that its own TypeScript is used.
 
 ### No Diagnostics Showing
 

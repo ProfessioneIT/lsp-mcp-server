@@ -33,4 +33,4 @@ Follow history's conventional prefixes: `feat:`, `fix:`, `refactor(scope):`, `do
 
 ## Protocol & Security Invariants
 
-Keep tool schemas, registrations, README, and SKILL.md synchronized. Preserve 1-indexed public positions, absolute paths, and workspace validation before writes. Spawn servers with `shell: false`; send logs to stderr so stdout remains available for MCP traffic.
+Keep tool schemas, registrations, README, and SKILL.md synchronized. Preserve 1-indexed public positions, absolute paths, and workspace validation before writes. Spawn servers with `shell: false`; send logs to stderr so stdout remains available for MCP traffic. The current directory and workspace belong to whoever wrote the opened project: nothing there may select code to run (config files, `node_modules`) unless `isTrustedWorkspace()` allows it, and only the user's `LSP_TRUSTED_WORKSPACES` may grant that trust.

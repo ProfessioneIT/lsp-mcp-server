@@ -24,9 +24,12 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import type { Config, LSPServerConfig } from './types.js';
-import { DEFAULT_CONFIG, DEFAULT_SERVERS } from './constants.js';
+import { DEFAULT_CONFIG, DEFAULT_SERVERS, ENV } from './constants.js';
 import { isWorkspaceConfigurationMap } from './config/workspace-settings.js';
 import { parseMinify } from './utils/json.js';
+import { logger } from './utils/logger.js';
+import { isTrustedWorkspace } from './utils/trusted-workspaces.js';
+import { isFile } from './utils/uri.js';
 
 // ============================================================================
 // Configuration Loading
@@ -34,20 +37,42 @@ import { parseMinify } from './utils/json.js';
 
 /**
  * Configuration file locations (in order of priority).
+ *
+ * A config file names commands to run. MCP clients start this server inside
+ * the project they opened, so files in the current directory belong to whoever
+ * wrote that project, and are used only if the user trusts it.
  */
-function getConfigPaths(): string[] {
+async function getConfigPaths(): Promise<string[]> {
   const home = os.homedir();
-  const xdgConfig = process.env.XDG_CONFIG_HOME ?? path.join(home, '.config');
+  // The XDG spec says to ignore an empty or relative value; following it would
+  // read the config from the current directory.
+  const xdgEnv = process.env.XDG_CONFIG_HOME;
+  const xdgConfig = xdgEnv && path.isAbsolute(xdgEnv) ? xdgEnv : path.join(home, '.config');
 
-  return [
-    // Current directory
-    path.join(process.cwd(), '.lsp-mcp.json'),
-    path.join(process.cwd(), 'lsp-mcp.json'),
+  const userPaths = [
     // XDG config directory
     path.join(xdgConfig, 'lsp-mcp', 'config.json'),
     // Home directory
     path.join(home, '.lsp-mcp.json'),
-  ];
+  ].filter((configPath) => path.isAbsolute(configPath));
+
+  const cwd = process.cwd();
+  const projectPaths = [path.join(cwd, '.lsp-mcp.json'), path.join(cwd, 'lsp-mcp.json')]
+    .filter((configPath) => !userPaths.includes(configPath));
+
+  if (isTrustedWorkspace(cwd)) {
+    return [...projectPaths, ...userPaths];
+  }
+
+  for (const configPath of projectPaths) {
+    if (await isFile(configPath)) {
+      logger.warn(
+        `Ignoring ${configPath}: a project's configuration can run commands. ` +
+        `If you trust this project, add its directory to ${ENV.TRUSTED_WORKSPACES} in your MCP client configuration.`
+      );
+    }
+  }
+  return userPaths;
 }
 
 /**
@@ -118,7 +143,7 @@ export async function loadConfig(): Promise<Config> {
   };
 
   // Try to load config file
-  const configPaths = getConfigPaths();
+  const configPaths = await getConfigPaths();
   let userConfig: Record<string, unknown> | null = null;
 
   for (const configPath of configPaths) {

@@ -218,7 +218,8 @@ Common codes:
 - Each `(serverId, workspaceRoot)` pair gets its own server instance — monorepos work correctly.
 - Workspace root is detected per file from the language's root markers, highest priority first (e.g. `tsconfig.json` then `package.json` for TypeScript; `compile_commands.json` before `CMakeLists.txt` for C/C++). `LSP_WORKSPACE_ROOT` only applies when no marker is found.
 - A server that cannot start reports `SERVER_START_FAILED` or `SERVER_TIMEOUT` instead of hanging.
-- TypeScript 7 projects are handled automatically: when the project's own `typescript` package is version 7 or newer, its built-in language server (`tsc --lsp --stdio`) is used instead of typescript-language-server. Diagnostics work the same way from your side.
+- TypeScript 7 is handled automatically: when the TypeScript in use is version 7 or newer, its built-in language server (`tsc --lsp --stdio`) is used instead of typescript-language-server. Diagnostics work the same way from your side.
+- A project's own `typescript` package and `.lsp-mcp.json` are only used if the user lists the project in `LSP_TRUSTED_WORKSPACES`, because they can run code. If a tool reports that a workspace is not trusted, tell the user; do not change that setting yourself.
 - Servers crash-restart with exponential backoff, max 3 attempts in 5 minutes.
 - Files larger than 10 MB are rejected.
 

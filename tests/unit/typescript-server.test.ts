@@ -23,27 +23,64 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { DEFAULT_SERVERS } from '../../src/constants.js';
 import { findWorkspaceTypeScript, resolveServerConfig } from '../../src/services/typescript-server.js';
+import { LSPErrorCode, type LSPServerConfig } from '../../src/types.js';
 
-function installTypeScript(dir: string, version: string): void {
+/** Lay out a typescript package; only versions before 7 ship tsserver. */
+function installTypeScript(dir: string, version: string): string {
   const pkg = path.join(dir, 'node_modules', 'typescript');
   fs.mkdirSync(path.join(pkg, 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(pkg, 'lib'), { recursive: true });
   fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: 'typescript', version }));
-  fs.writeFileSync(path.join(pkg, 'bin', 'tsc'), '#!/usr/bin/env node\n');
+  fs.writeFileSync(path.join(pkg, 'bin', 'tsc'), '#!/usr/bin/env node\n', { mode: 0o755 });
+  if (Number.parseInt(version, 10) < 7) {
+    fs.writeFileSync(path.join(pkg, 'lib', 'tsserver.js'), '');
+  }
+  return pkg;
+}
+
+/** Install a package's command the way `npm install -g` does: a symlink in bin/. */
+function linkGlobalBin(prefix: string, name: string, target: string): void {
+  const bin = path.join(prefix, 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  fs.symlinkSync(target, path.join(bin, name));
+}
+
+function installGlobally(prefix: string, packages: { typescript?: string; languageServer?: boolean }): void {
+  const lib = path.join(prefix, 'lib');
+  fs.mkdirSync(path.join(prefix, 'bin'), { recursive: true });
+  if (packages.typescript) {
+    linkGlobalBin(prefix, 'tsc', path.join(installTypeScript(lib, packages.typescript), 'bin', 'tsc'));
+  }
+  if (packages.languageServer) {
+    const cli = path.join(lib, 'node_modules', 'typescript-language-server', 'lib', 'cli.mjs');
+    fs.mkdirSync(path.dirname(cli), { recursive: true });
+    fs.writeFileSync(cli, '#!/usr/bin/env node\n', { mode: 0o755 });
+    linkGlobalBin(prefix, 'typescript-language-server', cli);
+  }
 }
 
 describe('TypeScript server selection', () => {
   const builtIn = DEFAULT_SERVERS.find((s) => s.id === 'typescript')!;
+  const python = DEFAULT_SERVERS.find((s) => s.id === 'python')!;
+  let base: string;
   let root: string;
+  let prefix: string;
 
   beforeEach(() => {
-    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-ts-')));
+    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-ts-')));
+    root = path.join(base, 'repo');
+    prefix = path.join(base, 'global');
+    fs.mkdirSync(root);
+    vi.stubEnv('PATH', path.join(prefix, 'bin'));
+    vi.stubEnv('LSP_TRUSTED_WORKSPACES', undefined);
   });
 
   afterEach(() => {
-    fs.rmSync(root, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+    fs.rmSync(base, { recursive: true, force: true });
   });
 
   it('finds the workspace TypeScript, including one hoisted to a parent directory', () => {
@@ -53,32 +90,133 @@ describe('TypeScript server selection', () => {
     expect(findWorkspaceTypeScript(pkg)).toEqual({ version: '7.0.2', packageDir: path.join(root, 'node_modules', 'typescript') });
   });
 
-  it('uses the native TypeScript 7 language server when the workspace has TypeScript 7', () => {
-    installTypeScript(root, '7.0.2');
-    const resolved = resolveServerConfig(builtIn, root);
-    expect(resolved.command).toBe(process.execPath);
-    expect(resolved.args).toEqual([path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '--lsp', '--stdio']);
-    expect(resolved.id).toBe('typescript');
-  });
-
-  it('keeps typescript-language-server for TypeScript 6 and older', () => {
-    installTypeScript(root, '5.9.3');
-    expect(resolveServerConfig(builtIn, root)).toBe(builtIn);
-  });
-
-  it('keeps typescript-language-server when the workspace has no TypeScript', () => {
-    expect(resolveServerConfig(builtIn, root)).toBe(builtIn);
-  });
-
-  it('never changes a typescript server the user configured', () => {
-    installTypeScript(root, '7.0.2');
-    const userConfig = { ...builtIn, command: '/opt/custom/typescript-language-server' };
-    expect(resolveServerConfig(userConfig, root)).toBe(userConfig);
-  });
-
   it('leaves other languages alone', () => {
     installTypeScript(root, '7.0.2');
-    const python = DEFAULT_SERVERS.find((s) => s.id === 'python')!;
     expect(resolveServerConfig(python, root)).toBe(python);
+  });
+
+  describe('in a trusted workspace', () => {
+    beforeEach(() => {
+      vi.stubEnv('LSP_TRUSTED_WORKSPACES', root);
+    });
+
+    it('uses the native TypeScript 7 language server when the workspace has TypeScript 7', () => {
+      installTypeScript(root, '7.0.2');
+      const resolved = resolveServerConfig(builtIn, root);
+      expect(resolved.command).toBe(process.execPath);
+      expect(resolved.args).toEqual([path.join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '--lsp', '--stdio']);
+      expect(resolved.id).toBe('typescript');
+    });
+
+    it('keeps typescript-language-server for TypeScript 6 and older', () => {
+      installTypeScript(root, '5.9.3');
+      expect(resolveServerConfig(builtIn, root)).toBe(builtIn);
+    });
+
+    it('keeps typescript-language-server when the workspace has no TypeScript', () => {
+      expect(resolveServerConfig(builtIn, root)).toBe(builtIn);
+    });
+
+    it('never changes a typescript server the user configured', () => {
+      installTypeScript(root, '7.0.2');
+      const userConfig = { ...builtIn, command: '/opt/custom/typescript-language-server' };
+      expect(resolveServerConfig(userConfig, root)).toBe(userConfig);
+    });
+  });
+
+  // The workspace's TypeScript is code its author chose. typescript-language-server
+  // would load it too, unless told which tsserver to use.
+  describe('in an untrusted workspace', () => {
+    const tsserverOf = (config: LSPServerConfig): unknown =>
+      (config.initializationOptions as { tsserver?: { path?: unknown } } | undefined)?.tsserver?.path;
+    const installedTsserver = (): string => path.join(prefix, 'lib', 'node_modules', 'typescript', 'lib', 'tsserver.js');
+
+    it.each(['5.9.3', '7.0.2'])('runs the installed tsserver instead of the workspace TypeScript %s', (version) => {
+      installTypeScript(root, version);
+      installGlobally(prefix, { typescript: '6.0.3', languageServer: true });
+
+      const resolved = resolveServerConfig(builtIn, root);
+
+      expect(resolved.command).toBe('typescript-language-server');
+      expect(tsserverOf(resolved)).toBe(installedTsserver());
+    });
+
+    it('runs the installed native server when only TypeScript 7 is installed', () => {
+      installTypeScript(root, '7.0.2');
+      installGlobally(prefix, { typescript: '7.1.0', languageServer: true });
+
+      const resolved = resolveServerConfig(builtIn, root);
+
+      expect(resolved.command).toBe(process.execPath);
+      expect(resolved.args).toEqual([path.join(prefix, 'lib', 'node_modules', 'typescript', 'bin', 'tsc'), '--lsp', '--stdio']);
+    });
+
+    it.each([
+      'node_modules/typescript/lib',
+      '.vscode/pnpify/typescript/lib',
+      '.yarn/sdks/typescript/lib',
+      '.pnpm/sdks/typescript/lib',
+    ])('refuses to start when only the workspace has TypeScript, in %s', (lib) => {
+      fs.mkdirSync(path.join(root, lib), { recursive: true });
+      const pkg = path.join(root, 'packages', 'app');
+      fs.mkdirSync(pkg, { recursive: true });
+      installGlobally(prefix, { languageServer: true });
+
+      expect(() => resolveServerConfig(builtIn, pkg)).toThrow(expect.objectContaining({
+        code: LSPErrorCode.SERVER_START_FAILED,
+        suggestion: expect.stringContaining('LSP_TRUSTED_WORKSPACES') as unknown,
+      }));
+    });
+
+    it('leaves the server as it is when there is no TypeScript anywhere', () => {
+      installGlobally(prefix, { languageServer: true });
+      expect(resolveServerConfig(builtIn, root)).toBe(builtIn);
+    });
+
+    it('does not take a relative PATH entry for an installation', () => {
+      installTypeScript(root, '5.9.3');
+      // This repository has node_modules/.bin/tsc, so the relative entry would match
+      vi.stubEnv('PATH', ['', 'node_modules/.bin', path.join(prefix, 'bin')].join(path.delimiter));
+      installGlobally(prefix, { typescript: '6.0.3' });
+      expect(tsserverOf(resolveServerConfig(builtIn, root))).toBe(installedTsserver());
+    });
+
+    it('does not take the workspace TypeScript for an installation when its bin directory is on PATH', () => {
+      // npx puts the project's node_modules/.bin first on PATH
+      const bin = path.join(root, 'node_modules', '.bin');
+      fs.mkdirSync(bin, { recursive: true });
+      fs.symlinkSync(path.join(installTypeScript(root, '5.9.3'), 'bin', 'tsc'), path.join(bin, 'tsc'));
+      installGlobally(prefix, { languageServer: true });
+      vi.stubEnv('PATH', [bin, path.join(prefix, 'bin')].join(path.delimiter));
+
+      expect(() => resolveServerConfig(builtIn, root)).toThrow(expect.objectContaining({ code: LSPErrorCode.SERVER_START_FAILED }));
+    });
+
+    it('also protects a typescript-language-server the user configured, keeping its options', () => {
+      installTypeScript(root, '5.9.3');
+      installGlobally(prefix, { typescript: '6.0.3', languageServer: true });
+      const command = path.join(prefix, 'bin', 'typescript-language-server');
+      const userConfig = { ...builtIn, command, initializationOptions: { locale: 'it', tsserver: { logVerbosity: 'off' } } };
+
+      const resolved = resolveServerConfig(userConfig, root);
+
+      expect(resolved.command).toBe(command);
+      expect(resolved.initializationOptions).toEqual({
+        locale: 'it',
+        tsserver: { logVerbosity: 'off', path: installedTsserver() },
+      });
+    });
+
+    it('keeps the tsserver path a user configured', () => {
+      installTypeScript(root, '5.9.3');
+      const userConfig = { ...builtIn, initializationOptions: { tsserver: { path: '/opt/typescript/lib/tsserver.js' } } };
+      expect(resolveServerConfig(userConfig, root)).toBe(userConfig);
+    });
+
+    it('never changes a user-configured server that is not typescript-language-server', () => {
+      installTypeScript(root, '7.0.2');
+      const userConfig = { ...builtIn, command: '/opt/custom/vtsls' };
+      expect(resolveServerConfig(userConfig, root)).toBe(userConfig);
+    });
   });
 });
